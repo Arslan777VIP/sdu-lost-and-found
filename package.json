@@ -4,13 +4,15 @@
   "main": "server.js",
   "scripts": {
     "start": "node --experimental-sqlite server.js",
-    "demo": "node --experimental-sqlite server.js --demo"
+    "demo": "node --experimental-sqlite server.js --demo",
+    "test": "node --experimental-sqlite --test"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "description": "",
   "dependencies": {
-    "express": "^5.3.0"
+    "express": "^5.3.0",
+    "sharp": "^0.35.6"
   }
 }

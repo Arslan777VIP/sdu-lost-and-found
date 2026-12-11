@@ -1,6 +1,7 @@
 const express = require('express');
 const { DatabaseSync } = require('node:sqlite');
-const { randomBytes, scryptSync, timingSafeEqual } = require('node:crypto');
+const sharp = require('sharp');
+const { randomBytes, randomUUID, scryptSync, timingSafeEqual } = require('node:crypto');
 const { mkdirSync } = require('node:fs');
 const path = require('node:path');
 
@@ -32,6 +33,26 @@ db.exec(`
     claim_id INTEGER NOT NULL UNIQUE REFERENCES claims(id) ON DELETE CASCADE,
     meeting_note TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS item_photos (
+    item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL UNIQUE,
+    mime_type TEXT NOT NULL CHECK(mime_type IN ('image/jpeg', 'image/png', 'image/webp')),
+    content BLOB NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS user_avatars (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL UNIQUE,
+    mime_type TEXT NOT NULL CHECK(mime_type IN ('image/jpeg', 'image/png', 'image/webp')),
+    content BLOB NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY,
+    claim_id INTEGER NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
+    sender_id INTEGER NOT NULL REFERENCES users(id),
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  );
+  CREATE INDEX IF NOT EXISTS messages_claim_id_id ON messages(claim_id, id);
 `);
 
 function createUser(name, email, password) {
@@ -44,6 +65,7 @@ function createUser(name, email, password) {
 const app = express();
 const sessions = new Map();
 const sessionAge = 24 * 60 * 60 * 1000;
+const findProfile = db.prepare('SELECT id, name, email FROM users WHERE id = ?');
 const categories = ['Электроника', 'Документы и канцтовары', 'Ключи', 'Одежда', 'Другое'];
 app.disable('x-powered-by');
 app.use(express.json({ limit: '16kb' }));
@@ -56,7 +78,7 @@ app.use('/api', (req, res, next) => {
   req.token = cookie?.[1];
   const session = sessions.get(req.token);
   if (session && session.expires > Date.now()) {
-    req.user = session.user;
+    req.user = findProfile.get(session.userId);
   }
   next();
 });
@@ -78,7 +100,7 @@ function startSession(req, res, user) {
   }
   const token = randomBytes(32).toString('hex');
   const profile = { id: user.id, name: user.name, email: user.email };
-  sessions.set(token, { user: profile, expires: Date.now() + sessionAge });
+  sessions.set(token, { userId: user.id, expires: Date.now() + sessionAge });
   res.cookie('session', token, { httpOnly: true, sameSite: 'strict', secure: req.secure, maxAge: sessionAge });
   return profile;
 }
@@ -121,16 +143,23 @@ app.post('/api/logout', (req, res) => {
   res.json({ user: null });
 });
 
-app.get('/api/items', (req, res) => {
+function listItems(viewerId, authorId = null) {
   const items = db.prepare(`
     SELECT i.*, u.name AS author, h.item_id IS NOT NULL AS has_handover,
+      '/api/photos/' || p.filename AS photo_url,
       EXISTS(SELECT 1 FROM claims c WHERE c.item_id = i.id AND c.user_id = ?) AS has_claim
     FROM items i JOIN users u ON i.author_id = u.id
-    LEFT JOIN handovers h ON h.item_id = i.id ORDER BY i.id DESC
-  `).all(req.user?.id || 0);
-  res.json({ items: items.map(({ has_handover, ...item }) => ({
+    LEFT JOIN handovers h ON h.item_id = i.id
+    LEFT JOIN item_photos p ON p.item_id = i.id
+    WHERE (? IS NULL OR i.author_id = ?) ORDER BY i.id DESC
+  `).all(viewerId, authorId, authorId);
+  return items.map(({ has_handover, ...item }) => ({
     ...item, status: item.status === 'open' && has_handover ? 'awaiting_handover' : item.status
-  })) });
+  }));
+}
+
+app.get('/api/items', (req, res) => {
+  res.json({ items: listItems(req.user?.id || 0) });
 });
 
 function itemData(req, res, next) {
@@ -185,15 +214,122 @@ app.delete('/api/items/:id', requireUser, ownOpenItem, (req, res) => {
   res.json({ deleted: true });
 });
 
-app.get('/api/claims', requireUser, (req, res) => {
-  const claims = db.prepare(`
+
+const photoTypes = { jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+const maxPhotoBytes = 5 * 1024 * 1024;
+const readPhoto = express.raw({ type: Object.values(photoTypes), limit: maxPhotoBytes, inflate: false });
+
+function requirePhotoType(req, res, next) {
+  if (!req.is(Object.values(photoTypes))) {
+    return res.status(415).json({ error: 'Допустимые форматы фото: JPEG, PNG и WebP.' });
+  }
+  next();
+}
+
+async function decodePhoto(req, res, next) {
+  try {
+    const image = sharp(req.body, { limitInputPixels: 25_000_000, failOn: 'warning' });
+    const { format, pages } = await image.metadata();
+    const type = photoTypes[format];
+    if (!type || !req.is(type) || pages > 1) {
+      return res.status(400).json({ error: 'Формат файла не совпадает с типом запроса или изображение анимировано.' });
+    }
+    const content = await image.rotate().toFormat(format).toBuffer();
+    if (content.length > maxPhotoBytes) {
+      return res.status(413).json({ error: 'Размер обработанного фото превышает 5 МБ.' });
+    }
+    req.photo = { filename: randomUUID() + '.' + format, type, content };
+  } catch {
+    return res.status(400).json({ error: 'Файл повреждён или превышает допустимые размеры изображения.' });
+  }
+  next();
+}
+
+app.put('/api/items/:id/photo', requireUser, ownOpenItem, requirePhotoType,
+  readPhoto, decodePhoto, ownOpenItem, (req, res) => {
+    const { filename, type, content } = req.photo;
+    db.prepare(`
+      INSERT INTO item_photos(item_id, filename, mime_type, content) VALUES (?, ?, ?, ?)
+      ON CONFLICT(item_id) DO UPDATE SET filename = excluded.filename,
+        mime_type = excluded.mime_type, content = excluded.content
+    `).run(req.params.id, filename, type, content);
+    res.json({ photo_url: '/api/photos/' + filename });
+  });
+
+app.delete('/api/items/:id/photo', requireUser, ownOpenItem, (req, res) => {
+  db.prepare('DELETE FROM item_photos WHERE item_id = ?').run(req.params.id);
+  res.json({ photo_url: null });
+});
+
+function sendImage(res, photo) {
+  if (!photo) {
+    return res.status(404).json({ error: 'Фото не найдено.' });
+  }
+  res.set('X-Content-Type-Options', 'nosniff').type(photo.mime_type).send(Buffer.from(photo.content));
+}
+
+app.get('/api/photos/:filename', (req, res) => {
+  const photo = db.prepare('SELECT mime_type, content FROM item_photos WHERE filename = ?').get(req.params.filename);
+  sendImage(res, photo);
+});
+
+function listClaims(userId) {
+  return db.prepare(`
     SELECT c.*, i.title, i.author_id, i.kind, u.name AS claimant,
       h.meeting_note, i.status AS item_status
     FROM claims c JOIN items i ON c.item_id = i.id JOIN users u ON c.user_id = u.id
     LEFT JOIN handovers h ON h.claim_id = c.id
     WHERE c.user_id = ? OR i.author_id = ? ORDER BY c.id DESC
-  `).all(req.user.id, req.user.id);
-  res.json({ claims });
+  `).all(userId, userId);
+}
+
+app.get('/api/claims', requireUser, (req, res) => {
+  res.json({ claims: listClaims(req.user.id) });
+});
+
+app.get('/api/profile', requireUser, (req, res) => {
+  const { id } = req.user;
+  const avatar = db.prepare('SELECT filename FROM user_avatars WHERE user_id = ?').get(id);
+  res.json({
+    user: req.user,
+    items: listItems(id, id),
+    claims: listClaims(id),
+    avatar_url: avatar ? '/api/profile/avatar/' + avatar.filename : null
+  });
+});
+
+app.patch('/api/profile', requireUser, (req, res) => {
+  const name = field(req.body, 'name');
+  if (name.length < 2 || name.length > 60) {
+    return res.status(400).json({ error: 'Имя должно содержать от 2 до 60 символов.' });
+  }
+  const user = db.prepare('UPDATE users SET name = ? WHERE id = ? RETURNING id, name, email')
+    .get(name, req.user.id);
+  res.json({ user });
+});
+
+
+
+
+app.put('/api/profile/avatar', requireUser, requirePhotoType, readPhoto, decodePhoto, (req, res) => {
+  const { filename, type, content } = req.photo;
+  db.prepare(`
+    INSERT INTO user_avatars(user_id, filename, mime_type, content) VALUES (?, ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET filename = excluded.filename,
+      mime_type = excluded.mime_type, content = excluded.content
+  `).run(req.user.id, filename, type, content);
+  res.json({ avatar_url: '/api/profile/avatar/' + filename });
+});
+
+app.get('/api/profile/avatar/:filename', requireUser, (req, res) => {
+  const photo = db.prepare('SELECT mime_type, content FROM user_avatars WHERE user_id = ? AND filename = ?')
+    .get(req.user.id, req.params.filename);
+  sendImage(res, photo);
+});
+
+app.delete('/api/profile/avatar', requireUser, (req, res) => {
+  db.prepare('DELETE FROM user_avatars WHERE user_id = ?').run(req.user.id);
+  res.json({ avatar_url: null });
 });
 
 app.post('/api/items/:id/claims', requireUser, (req, res) => {
@@ -282,8 +418,66 @@ app.patch('/api/claims/:id/received', requireUser, (req, res) => {
   res.json({ status: 'closed' });
 });
 
+
+function requireConversation(req, res, next) {
+  const claim = db.prepare(`
+    SELECT c.id, c.status, c.user_id, i.author_id, i.status AS item_status
+    FROM claims c JOIN items i ON i.id = c.item_id WHERE c.id = ?
+  `).get(req.params.id);
+  if (!claim) {
+    return res.status(404).json({ error: 'Заявка не найдена.' });
+  }
+  if (claim.status !== 'accepted' || (claim.author_id !== req.user.id && claim.user_id !== req.user.id)) {
+    return res.status(403).json({ error: 'Переписка доступна только участникам принятой заявки.' });
+  }
+  req.conversation = claim;
+  next();
+}
+
+app.get('/api/claims/:id/messages', requireUser, requireConversation, (req, res) => {
+  const after = req.query.after ?? '0';
+  if (typeof after !== 'string' || !/^\d+$/.test(after) || !Number.isSafeInteger(Number(after))) {
+    return res.status(400).json({ error: 'Укажите корректный идентификатор последнего сообщения.' });
+  }
+  const messages = db.prepare(`
+    SELECT id, sender_id, text, created_at FROM messages
+    WHERE claim_id = ? AND id > ? ORDER BY id LIMIT 101
+  `).all(req.conversation.id, Number(after));
+  const hasMore = messages.length > 100;
+  if (hasMore) {
+    messages.pop();
+  }
+  res.json({
+    messages,
+    next_after: messages.at(-1)?.id ?? Number(after),
+    has_more: hasMore,
+    read_only: req.conversation.item_status === 'closed'
+  });
+});
+
+app.post('/api/claims/:id/messages', requireUser, requireConversation, (req, res) => {
+  const text = field(req.body, 'text');
+  if (!text || text.length > 2000) {
+    return res.status(400).json({ error: 'Сообщение должно содержать от 1 до 2000 символов.' });
+  }
+  const message = db.prepare(`
+    INSERT INTO messages(claim_id, sender_id, text)
+    SELECT c.id, ?, ? FROM claims c JOIN items i ON i.id = c.item_id
+    WHERE c.id = ? AND i.status = 'open' AND c.status = 'accepted'
+      AND (c.user_id = ? OR i.author_id = ?)
+    RETURNING id, sender_id, text, created_at
+  `).get(req.user.id, text, req.conversation.id, req.user.id, req.user.id);
+  if (!message) {
+    return res.status(409).json({ error: 'После получения вещи переписка доступна только для чтения.' });
+  }
+  res.status(201).json({ message });
+});
+
 app.use('/api', (req, res) => res.status(404).json({ error: 'Маршрут не найден.' }));
 app.use((error, req, res, next) => {
+  if (error.status === 415) {
+    return res.status(415).json({ error: 'Неподдерживаемый тип или кодирование запроса.' });
+  }
   if (error.status === 400 || error.status === 413) {
     return res.status(error.status).json({ error: 'Проверьте формат и размер запроса.' });
   }
@@ -292,4 +486,4 @@ app.use((error, req, res, next) => {
 });
 
 const port = Number(process.env.PORT || 3000);
-app.listen(port, '127.0.0.1', () => console.log('Lost & Found: http://127.0.0.1:' + port));
+const server = app.listen(port, '127.0.0.1', () => console.log('Lost & Found: http://127.0.0.1:' + server.address().port));
