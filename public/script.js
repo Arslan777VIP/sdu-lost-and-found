@@ -151,20 +151,57 @@ function renderBoard() {
   }
 }
 
+const categoryIcons = {
+  'Ключи': 'keys',
+  'Электроника': 'electronics',
+  'Документы и канцтовары': 'documents',
+  'Одежда': 'clothing'
+};
+const listingDate = new Intl.DateTimeFormat('ru-RU', {
+  day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Almaty'
+});
+
+function categoryPlaceholder(category) {
+  const name = categoryIcons[category] || 'other';
+  const media = element('div', '', 'listing-media ' + name);
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(svgNS, 'svg');
+  icon.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(svgNS, 'use');
+  use.setAttribute('href', 'images/listing-categories.svg#' + name);
+  icon.append(use);
+  media.append(icon, element('span', category, 'media-caption'));
+  return media;
+}
+
 function renderItem(item) {
-  const card = element('article', '', 'card');
-  const statuses = { open: 'Открыто', awaiting_handover: 'Ожидает передачи', closed: 'Закрыто' };
+  const card = element('article', '', 'card listing-card');
+  const body = element('div', '', 'listing-body');
+  card.append(categoryPlaceholder(item.category), body);
   const labels = element('div', '', 'card-labels');
-  labels.append(
-    element('span', item.kind === 'found' ? 'Находка' : 'Пропажа', 'badge ' + item.kind),
-    element('span', statuses[item.status], 'status ' + item.status)
-  );
-  card.append(
+  labels.append(element('span', item.kind === 'found' ? 'Находка' : 'Пропажа', 'badge ' + item.kind));
+  if (item.status !== 'open') {
+    const status = item.status === 'closed' ? 'Закрыто' : 'Ожидает передачи';
+    labels.append(element('span', status, 'status ' + item.status));
+  }
+  const details = element('div', '', 'listing-details meta');
+  details.append(element('span', item.location, 'location'));
+  // SQLite CURRENT_TIMESTAMP is stored in UTC without a timezone suffix.
+  const stamp = item.created_at || '';
+  const created = new Date(stamp.includes(' ') ? stamp.replace(' ', 'T') + 'Z' : stamp);
+  if (Number.isFinite(created.getTime())) {
+    const time = element('time', listingDate.format(created));
+    time.dateTime = created.toISOString();
+    time.title = 'Дата публикации';
+    details.append(time);
+  }
+  const description = element('p', item.description, 'listing-description');
+  description.title = item.description;
+  body.append(
     labels,
     element('h3', item.title),
-    element('p', item.category, 'category'),
-    element('p', item.location, 'location meta'),
-    element('p', item.description),
+    details,
+    description,
     element('p', 'Автор: ' + item.author, 'author meta')
   );
   if (item.status !== 'open') {
@@ -195,7 +232,7 @@ function renderItem(item) {
       }
     }, 'primary'));
   }
-  card.append(actions);
+  body.append(actions);
   return card;
 }
 
@@ -305,6 +342,33 @@ bindForm(claimForm, async data => {
   await refreshBoard();
   notice('Заявка отправлена.');
 });
+
+const menuToggle = get('menu-toggle');
+const header = menuToggle.closest('header');
+function closeMenu() {
+  menuToggle.setAttribute('aria-expanded', 'false');
+}
+
+menuToggle.addEventListener('click', () => {
+  menuToggle.setAttribute('aria-expanded', String(menuToggle.getAttribute('aria-expanded') !== 'true'));
+});
+document.addEventListener('click', event => {
+  if (!header.contains(event.target) || event.target.closest('nav a, #claims-tab')) {
+    closeMenu();
+  }
+});
+header.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && menuToggle.getAttribute('aria-expanded') === 'true') {
+    closeMenu();
+    menuToggle.focus();
+  }
+});
+header.addEventListener('focusout', event => {
+  if (event.relatedTarget && !header.contains(event.relatedTarget)) {
+    closeMenu();
+  }
+});
+window.matchMedia('(max-width: 960px)').addEventListener('change', closeMenu);
 
 get('login-button').addEventListener('click', () => showAuth());
 get('auth-switch').addEventListener('click', () => setAuthMode(!state.register));

@@ -4,27 +4,32 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Бюро находок кампуса SDU">
-  <title>SDU Lost &amp; Found</title>
+  <title>Бюро находок SDU</title>
   <link rel="stylesheet" href="style.css">
   <script src="script.js" defer></script>
 </head>
 <body>
   <header class="top">
     <div class="wrap navigation">
-      <a class="brand" href="/" aria-label="SDU University Lost & Found, главная">
-        <img class="brand-logo" src="images/sdu-logo.png" width="263" height="68" alt="SDU University">
-        Lost &amp; Found
+      <a class="brand" href="/" aria-label="Бюро находок SDU, главная">
+        <img class="brand-logo" src="images/sdu-logo.png" width="263" height="68" alt="Университет SDU">
+        <span class="brand-label">Бюро находок</span>
       </a>
-      <nav aria-label="Основная навигация">
-        <a class="nav-button" id="board-tab" href="#board">Объявления</a>
-        <a class="nav-button" href="#guide">Как это работает</a>
-        <a class="nav-button" href="#faq">Вопросы</a>
-      </nav>
-      <div class="account">
-        <button class="nav-button" id="claims-tab" type="button" hidden>Заявки</button>
-        <button class="account-button" id="login-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a7 7 0 0 1 14 0v1"/></svg>Войти</button>
-        <span id="profile" hidden></span>
-        <button class="account-button" id="logout-button" type="button" hidden>Выйти</button>
+      <button class="menu-toggle account-button" id="menu-toggle" type="button" aria-controls="header-menu" aria-expanded="false" aria-label="Меню">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+      </button>
+      <div class="header-menu" id="header-menu">
+        <nav aria-label="Основная навигация">
+          <a class="nav-button" id="board-tab" href="#board">Объявления</a>
+          <a class="nav-button" href="#guide">Как это работает</a>
+          <a class="nav-button" href="#faq">Вопросы</a>
+        </nav>
+        <div class="account">
+          <button class="nav-button" id="claims-tab" type="button" hidden>Заявки</button>
+          <button class="account-button" id="login-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a7 7 0 0 1 14 0v1"/></svg>Войти</button>
+          <span id="profile" hidden></span>
+          <button class="account-button" id="logout-button" type="button" hidden>Выйти</button>
+        </div>
       </div>
     </div>
   </header>
@@ -32,7 +37,7 @@
   <main>
     <section class="intro">
       <div class="wrap hero-content">
-        <h1>Бюро находок<br><em>кампуса SDU</em></h1>
+        <h1>Бюро находок кампуса SDU</h1>
         <p>Потеряли вещь или нашли чужую? Проверьте объявления<br class="wide-break"> или расскажите о находке.</p>
         <div class="hero-actions">
           <a class="find-action" id="find-button" href="#board"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>Найти вещь</a>
@@ -121,7 +126,7 @@
 
   <footer>
     <div class="wrap footer-inner">
-      <strong>SDU Lost &amp; Found</strong>
+      <strong>Бюро находок SDU</strong>
       <span>Студенческий проект</span>
     </div>
   </footer>
